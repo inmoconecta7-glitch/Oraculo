@@ -29,8 +29,67 @@ class Voz(private val ctx: Context) : TextToSpeech.OnInitListener {
     private var vocesEs: List<Voice> = emptyList()
 
     var conEco: Boolean
-        get() = prefs.getBoolean("eco", true)
+        get() = prefs.getBoolean("eco", true) && nivelEco > 0
         set(v) { prefs.edit().putBoolean("eco", v).apply() }
+
+    /** Tono: 50 (muy grave) a 150 (agudo). 100 = normal. */
+    var tono: Int
+        get() = prefs.getInt("tono", 80)
+        set(v) { prefs.edit().putInt("tono", v.coerceIn(50, 150)).apply(); aplicarTonoYVelocidad() }
+
+    /** Velocidad: 50 (muy lenta) a 150 (rápida). 100 = normal. */
+    var velocidad: Int
+        get() = prefs.getInt("velocidad", 85)
+        set(v) { prefs.edit().putInt("velocidad", v.coerceIn(50, 150)).apply(); aplicarTonoYVelocidad() }
+
+    /** Cantidad de eco: 0 (nada) a 100. */
+    var nivelEco: Int
+        get() = prefs.getInt("nivel_eco", 55)
+        set(v) { prefs.edit().putInt("nivel_eco", v.coerceIn(0, 100)).apply() }
+
+    private fun aplicarTonoYVelocidad() {
+        if (!listo && vocesEs.isEmpty()) {
+            try { tts.setPitch(tono / 100f); tts.setSpeechRate(velocidad / 100f) } catch (_: Exception) {}
+            return
+        }
+        tts.setPitch(tono / 100f)
+        tts.setSpeechRate(velocidad / 100f)
+    }
+
+    /** Estilos listos: (nombre, tono, velocidad, eco). */
+    val estilos = listOf(
+        Triple("Oscura y misteriosa", 78 to 84, 60),
+        Triple("Serena", 92 to 92, 30),
+        Triple("Natural", 100 to 100, 0),
+        Triple("Ágil", 105 to 120, 0)
+    )
+
+    fun aplicarEstilo(i: Int) {
+        val (_, tv, eco) = estilos[i]
+        prefs.edit().putInt("tono", tv.first).putInt("velocidad", tv.second).putInt("nivel_eco", eco)
+            .putBoolean("eco", eco > 0).apply()
+        aplicarTonoYVelocidad()
+    }
+
+    /** Voces en español del celular, con un nombre fácil de leer. */
+    fun listaVoces(): List<Pair<String, String>> = vocesEs.mapIndexed { i, v ->
+        val pais = v.locale.getDisplayCountry(Locale("es")).ifBlank { "Español" }
+        val tipo = when {
+            v.name.contains("female", true) || v.features.orEmpty().any { it.contains("female", true) } -> "femenina"
+            v.name.contains("male", true) || v.features.orEmpty().any { it.contains("male", true) } -> "masculina"
+            else -> "voz ${i + 1}"
+        }
+        v.name to "$pais · $tipo"
+    }
+
+    fun vozActual(): String? = try { tts.voice?.name } catch (_: Exception) { null }
+
+    fun elegirVoz(nombre: String) {
+        val v = vocesEs.firstOrNull { it.name == nombre } ?: return
+        prefs.edit().putString("voz", nombre).apply()
+        tts.voice = v
+        aplicarTonoYVelocidad()
+    }
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) return
@@ -46,8 +105,7 @@ class Voz(private val ctx: Context) : TextToSpeech.OnInitListener {
                 .sortedBy { it.name }
         } catch (e: Exception) { emptyList() }
         aplicarVoz()
-        tts.setPitch(0.80f)       // más grave
-        tts.setSpeechRate(0.85f)  // más lenta y solemne
+        aplicarTonoYVelocidad()
         listo = true
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
@@ -81,6 +139,7 @@ class Voz(private val ctx: Context) : TextToSpeech.OnInitListener {
         val nueva = vocesEs[(actual + 1).mod(vocesEs.size)]
         prefs.edit().putString("voz", nueva.name).apply()
         tts.voice = nueva
+        aplicarTonoYVelocidad()
         return "Voz ${(vocesEs.indexOf(nueva) + 1)} de ${vocesEs.size}"
     }
 
@@ -116,7 +175,7 @@ class Voz(private val ctx: Context) : TextToSpeech.OnInitListener {
                 rv.preset = PresetReverb.PRESET_LARGEHALL
                 rv.enabled = true
                 mp.attachAuxEffect(rv.id)
-                mp.setAuxEffectSendLevel(0.55f)
+                mp.setAuxEffectSendLevel(nivelEco / 100f)
                 eco = rv
             } catch (e: Exception) {
                 // Algunos celulares no permiten el eco: se escucha sin él.

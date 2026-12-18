@@ -16,6 +16,8 @@ class Motor(private val a: MainActivity) {
     private val apps = Apps(a)
     private val archivos = Archivos(a)
     private val notas = Notas(a)
+    private val dispositivos = Dispositivos(a)
+    val cerebro = Cerebro(a)
     private val principal = Handler(Looper.getMainLooper())
 
     private val verbos = "sube|baja|pon|ponme|abre|enciende|prende|apaga|manda|envia|envía|crea|cambia|activa|desactiva|ordena|organiza|llama|busca|toca|anota|apunta|comparte|silencia|quita"
@@ -45,7 +47,7 @@ class Motor(private val a: MainActivity) {
         val t = Texto.normalizar(original)
 
         // ----- Ayuda -----
-        if (Texto.contiene(t, "ayuda", "que puedes hacer", "que sabes hacer", "comandos")) {
+        if (t == "ayuda" || Texto.contiene(t, "que puedes hacer", "que sabes hacer", "lista de comandos")) {
             a.mostrarPagina(MainActivity.Pagina.APPS)
             return "Puedo controlar el brillo, el volumen y la linterna, mandar mensajes por WhatsApp, abrir tus apps, " +
                 "crear alarmas y eventos, tomar notas, cambiar el fondo y ordenar tus fotos. Mira los ejemplos en pantalla."
@@ -195,10 +197,24 @@ class Motor(private val a: MainActivity) {
             return sis.rotacion(!Texto.contiene(t, "desactiva", "bloquea", "quita", "apaga"))
         }
 
+        // ----- Audífonos, parlantes y pantallas -----
+        if (Texto.contiene(t, "transmite", "transmitir", "proyecta", "chromecast", "duplica la pantalla")) return dispositivos.transmitir()
+        if (Texto.contiene(t, "salida de audio", "cambia el audio", "sonido en el parlante", "sonido por el parlante", "musica en el parlante")) return dispositivos.cambiarSalida()
+        if (Texto.contiene(t, "conecta mis audifonos", "conecta los audifonos", "conecta el parlante", "conecta mi parlante", "conectar audifonos", "conecta mis auriculares")) return dispositivos.conectar()
+        if (Texto.contiene(t, "que dispositivos", "que esta conectado", "que tengo conectado", "dispositivos conectados", "aparatos conectados")) {
+            return dispositivos.estado()
+        }
+
+        // ----- Memoria de la conversación -----
+        if (Texto.contiene(t, "olvida la conversacion", "nueva conversacion", "empecemos de nuevo")) {
+            cerebro.olvidar()
+            return "Empecemos de nuevo. ¿Qué deseas saber?"
+        }
+
         // ----- Conexiones que Android no deja cambiar -----
         if (Texto.contiene(t, "wifi", "wi fi")) return sis.panel("wifi")
         if (t.contains("bluetooth")) return sis.panel("bluetooth")
-        if (Texto.contiene(t, "datos moviles", "datos")) return sis.panel("datos")
+        if (t.contains("datos moviles")) return sis.panel("datos")
         if (Texto.contiene(t, "ubicacion", "gps")) return sis.panel("ubicacion")
         if (t.contains("modo avion")) return sis.panel("avion")
 
@@ -235,7 +251,7 @@ class Motor(private val a: MainActivity) {
             acc.accion(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             return "Bloqueando."
         }
-        if (Texto.contiene(t, "abre las notificaciones", "muestra las notificaciones", "notificaciones")) {
+        if (Texto.contiene(t, "abre las notificaciones", "muestra las notificaciones", "baja las notificaciones")) {
             if (acc == null) return pedirAccesibilidad()
             acc.accion(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             return "Aquí están tus notificaciones."
@@ -260,14 +276,30 @@ class Motor(private val a: MainActivity) {
             return apps.abrir(it.groupValues[1])
         }
 
-        // ----- Saludos -----
+        // ----- Todo lo demás: la IA -----
+        if (cerebro.tieneClave()) return preguntarIA(original)
         if (Texto.contiene(t, "hola", "buenas", "buenos dias")) return "Aquí estoy. ¿Qué deseas saber o hacer?"
         if (Texto.contiene(t, "gracias")) return "Siempre a tu servicio."
         if (Texto.contiene(t, "quien eres", "como te llamas")) {
             return "Soy Oráculo, el cuervo que guarda tu pensamiento y tu memoria. Dime qué necesitas."
         }
+        return "No conozco esa orden. Si me conectas a Gemini en Permisos, podré responder cualquier pregunta."
+    }
 
-        return "No entendí eso. Di \"ayuda\" para ver lo que sé hacer."
+    /** Envía la frase a Gemini y ejecuta las acciones que proponga. */
+    private fun preguntarIA(original: String): String? {
+        a.ponerPensando()
+        Thread {
+            val r = cerebro.preguntar(original)
+            a.responder(r.texto)
+            r.acciones.forEachIndexed { i, orden ->
+                principal.postDelayed({
+                    val extra = una(orden)
+                    if (extra != null && !extra.startsWith("Revisando") && !extra.startsWith("Cambiando")) a.mostrarNota(extra)
+                }, 600L + i * 1500L)
+            }
+        }.start()
+        return null
     }
 
     private fun planear(hacerPlan: () -> Archivos.Plan): String {

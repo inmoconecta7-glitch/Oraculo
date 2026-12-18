@@ -5,6 +5,14 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.StatusBarManager
+import android.content.res.ColorStateList
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.widget.SeekBar
+import android.widget.Toast
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -36,7 +44,7 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    enum class Pagina { INICIO, APPS, CELULAR, ARCHIVOS, PERMISOS }
+    enum class Pagina { INICIO, APPS, CELULAR, ARCHIVOS, AJUSTES }
 
     lateinit var prefs: SharedPreferences
     private lateinit var voz: Voz
@@ -46,6 +54,7 @@ class MainActivity : Activity() {
     private var pulso: ValueAnimator? = null
     private var destinoFondo = 0
     private var pagina = Pagina.INICIO
+    private var escucharAlVolver = false
 
     private lateinit var estado: TextView
     private lateinit var frase: TextView
@@ -86,7 +95,7 @@ class MainActivity : Activity() {
         findViewById<TextView>(R.id.saludo).text = saludo()
         findViewById<ImageButton>(R.id.botonMic).setOnClickListener { alternarEscucha() }
         findViewById<View>(R.id.emblemaContenedor).setOnClickListener { alternarEscucha() }
-        findViewById<ImageButton>(R.id.botonPermisos).setOnClickListener { mostrarPagina(Pagina.PERMISOS) }
+        findViewById<ImageButton>(R.id.botonPermisos).setOnClickListener { mostrarPagina(Pagina.AJUSTES) }
         entrada.setOnEditorActionListener { _, accion, _ ->
             if (accion == EditorInfo.IME_ACTION_SEND || accion == EditorInfo.IME_ACTION_DONE) {
                 val texto = entrada.text.toString().trim()
@@ -103,17 +112,37 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("primera_vez", false).apply()
             responder("Bienvenido. Soy Oráculo. Toca el cuervo y háblame. Para empezar, revisa los permisos en el botón de arriba.")
         }
-        if (intent?.action == Intent.ACTION_ASSIST) emblema.post { alternarEscucha() }
+        aplicarAcento()
+        escucharAlVolver = debeEscuchar(intent) || prefs.getBoolean("auto_escuchar", false)
+        if (prefs.getBoolean("oye_oraculo", false) && OyeOraculo.modeloListo(this) && !OyeOraculo.activo) {
+            try { OyeOraculo.iniciar(this) } catch (_: Exception) {}
+        }
     }
+
+    private fun debeEscuchar(i: Intent?) =
+        i != null && (i.action == Intent.ACTION_ASSIST || i.getBooleanExtra(EXTRA_ESCUCHAR, false))
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_ASSIST && !escuchando) alternarEscucha()
+        setIntent(intent)
+        if (debeEscuchar(intent) || (intent.action == Intent.ACTION_MAIN && prefs.getBoolean("auto_escuchar", false)))
+            escucharAlVolver = true
     }
 
     override fun onResume() {
         super.onResume()
-        if (pagina == Pagina.PERMISOS) mostrarPagina(Pagina.PERMISOS)
+        if (pagina == Pagina.AJUSTES) mostrarPagina(Pagina.AJUSTES)
+        if (escucharAlVolver) {
+            escucharAlVolver = false
+            emblema.postDelayed({ if (!escuchando) alternarEscucha() }, 350)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (escuchando) reconocedor?.cancel()
+        ponerEscuchando(false)
+        OyeOraculo.enviar(this, OyeOraculo.REANUDAR)
     }
 
     override fun onDestroy() {
@@ -122,10 +151,14 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun saludo(): String = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-        in 5..11 -> "Buenos días"
-        in 12..18 -> "Buenas tardes"
-        else -> "Buenas noches"
+    private fun saludo(): String {
+        val base = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 5..11 -> "Buenos días"
+            in 12..18 -> "Buenas tardes"
+            else -> "Buenas noches"
+        }
+        val nombre = prefs.getString("nombre_usuario", "").orEmpty()
+        return if (nombre.isBlank()) base else "$base, $nombre"
     }
 
     // ================= Voz → texto =================
@@ -137,6 +170,7 @@ class MainActivity : Activity() {
             return
         }
         voz.detener()
+        OyeOraculo.enviar(this, OyeOraculo.PAUSAR)
         if (pagina != Pagina.INICIO) mostrarPagina(Pagina.INICIO)
         val intento = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -182,6 +216,7 @@ class MainActivity : Activity() {
     }
 
     private fun ponerEscuchando(si: Boolean) {
+        if (escuchando && !si) OyeOraculo.enviar(this, OyeOraculo.REANUDAR)
         escuchando = si
         estado.text = if (si) "ESCUCHANDO…" else "TOCA EL CUERVO PARA HABLAR"
         pulso?.cancel()
@@ -211,10 +246,19 @@ class MainActivity : Activity() {
     /** Oráculo responde en pantalla y en voz alta. */
     fun responder(texto: String) {
         runOnUiThread {
+            if (!escuchando) estado.text = "TOCA EL CUERVO PARA HABLAR"
             respuesta.text = texto
             voz.hablar(texto)
         }
     }
+
+    fun ponerPensando() = runOnUiThread { estado.text = "CONSULTANDO A LOS ASTROS…" }
+
+    fun mostrarNota(texto: String) = runOnUiThread {
+        respuesta.text = listOf(respuesta.text.toString(), texto).filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    fun enviarDifusion(i: Intent): Boolean = try { sendBroadcast(i); true } catch (e: Exception) { false }
 
     // ================= Ayudas para el motor =================
 
@@ -281,7 +325,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (pagina == Pagina.PERMISOS) mostrarPagina(Pagina.PERMISOS)
+        if (pagina == Pagina.AJUSTES) mostrarPagina(Pagina.AJUSTES)
         if (permissions.contains(Manifest.permission.RECORD_AUDIO) &&
             grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) alternarEscucha()
     }
@@ -326,7 +370,10 @@ class MainActivity : Activity() {
             val boton = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                if (activa) setBackgroundResource(R.drawable.pestana_activa)
+                if (activa) {
+                    setBackgroundResource(R.drawable.pestana_activa)
+                    backgroundTintList = ColorStateList.valueOf(acento())
+                }
                 contentDescription = nombre
                 setOnClickListener { mostrarPagina(p) }
                 addView(ImageView(context).apply {
@@ -362,7 +409,7 @@ class MainActivity : Activity() {
             when (p) {
                 Pagina.APPS -> {
                     titulo.text = "Apps"
-                    subtitulo("Toca un ejemplo o díselo a Oráculo con tus palabras.")
+                    subtitulo("Toca un ejemplo o díselo a Oráculo con tus palabras. Con Gemini conectado, también entiendo pedidos más libres.")
                     tarjeta("WhatsApp", "“Manda a Mamá: llego en 20 minutos”") { procesar("manda a mamá: llego en 20 minutos") }
                     tarjeta("Instagram", "“Comparte mi última foto en Instagram”") { procesar("comparte mi última foto en instagram") }
                     tarjeta("CapCut", "“Edita mi último video en CapCut”") { procesar("edita mi último video en capcut") }
@@ -392,7 +439,7 @@ class MainActivity : Activity() {
                     tarjeta("Buscar repetidos", "Mueve las copias a Oraculo/Papelera") { procesar("busca archivos repetidos") }
                     tarjeta("¿Qué ocupa más espacio?", "Los 5 archivos más pesados") { procesar("qué ocupa más espacio") }
                 }
-                Pagina.PERMISOS -> armarPermisos()
+                Pagina.AJUSTES -> armarAjustes()
                 Pagina.INICIO -> {}
             }
             paginaLista.scrollTo(0, 0)
@@ -445,13 +492,240 @@ class MainActivity : Activity() {
         lista.addView(fila, lp)
     }
 
-    private fun armarPermisos() {
-        titulo.text = "Permisos"
-        subtitulo("Activa lo que quieras que Oráculo pueda hacer. Toca cada uno.")
+
+    // ================= Ajustes =================
+
+    private fun seccion(texto: String) {
+        lista.addView(TextView(this).apply {
+            text = texto.uppercase()
+            textSize = 12f
+            letterSpacing = 0.15f
+            setTextColor(acento())
+            paint.isFakeBoldText = true
+            setPadding(0, dp(18), 0, dp(10))
+        })
+    }
+
+    private fun dialogo(titulo: String) = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(titulo)
+
+    private fun pedirTexto(titulo: String, actual: String, numerico: Boolean = false, alGuardar: (String) -> Unit) {
+        val campo = EditText(this).apply {
+            inputType = if (numerico) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
+            setText(actual)
+            setSelection(actual.length)
+        }
+        val marco = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(campo) }
+        dialogo(titulo).setView(marco)
+            .setPositiveButton("Guardar") { _, _ -> alGuardar(campo.text.toString().trim()); mostrarPagina(Pagina.AJUSTES) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun barra(contenedor: LinearLayout, etiqueta: String, min: Int, max: Int, valor: Int, alCambiar: (Int) -> Unit) {
+        val texto = TextView(this).apply { textSize = 14f; setTextColor(claro); setPadding(0, dp(12), 0, 0) }
+        fun pintar(v: Int) { texto.text = "$etiqueta: $v" }
+        pintar(valor)
+        val sb = SeekBar(this).apply {
+            this.max = max - min
+            progress = valor - min
+            progressTintList = ColorStateList.valueOf(acento())
+            thumbTintList = ColorStateList.valueOf(acento())
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, deUsuario: Boolean) { pintar(p + min) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { alCambiar((s?.progress ?: 0) + min) }
+            })
+        }
+        contenedor.addView(texto)
+        contenedor.addView(sb)
+    }
+
+    private fun ajustarVoz() {
+        val cont = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), 0) }
+        barra(cont, "Tono (100 = normal, menos = más grave)", 50, 150, voz.tono) { voz.tono = it }
+        barra(cont, "Velocidad (100 = normal)", 50, 150, voz.velocidad) { voz.velocidad = it }
+        barra(cont, "Eco (0 = sin eco)", 0, 100, voz.nivelEco) { voz.nivelEco = it; voz.conEco = it > 0 }
+        dialogo("Ajustar mi voz").setView(cont)
+            .setPositiveButton("Listo") { _, _ -> mostrarPagina(Pagina.AJUSTES) }
+            .setNeutralButton("Probar", null)
+            .show().also { d ->
+                d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { voz.hablar("Así sueno ahora. ¿Te gusta mi voz?") }
+            }
+    }
+
+    private fun elegirVoz() {
+        val voces = voz.listaVoces()
+        if (voces.isEmpty()) {
+            responder("No encontré voces en español. Instálalas en los ajustes de voz del celular.")
+            abrir(Intent("com.android.settings.TTS_SETTINGS"))
+            return
+        }
+        val nombres = voces.map { it.second }.toTypedArray()
+        val actual = voces.indexOfFirst { it.first == voz.vozActual() }
+        dialogo("Elige una voz").setSingleChoiceItems(nombres, actual) { _, i ->
+            voz.elegirVoz(voces[i].first)
+            voz.hablar("Hola, esta es mi voz.")
+        }.setPositiveButton("Listo") { _, _ -> mostrarPagina(Pagina.AJUSTES) }
+            .setNeutralButton("Más voces") { _, _ -> abrir(Intent("com.android.settings.TTS_SETTINGS")) }
+            .show()
+    }
+
+    private fun elegirEstilo() {
+        val nombres = voz.estilos.map { it.first }.toTypedArray()
+        dialogo("Estilo de voz").setItems(nombres) { _, i ->
+            voz.aplicarEstilo(i)
+            voz.hablar("Este es mi estilo ${nombres[i].lowercase()}.")
+            mostrarPagina(Pagina.AJUSTES)
+        }.show()
+    }
+
+    private fun alternarOye() {
+        val activar = !prefs.getBoolean("oye_oraculo", false)
+        if (!activar) {
+            prefs.edit().putBoolean("oye_oraculo", false).apply()
+            OyeOraculo.detener(this)
+            mostrarPagina(Pagina.AJUSTES)
+            return
+        }
+        val faltan = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) faltan += Manifest.permission.POST_NOTIFICATIONS
+        val pendientes = faltan.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (pendientes.isNotEmpty()) {
+            pedirPermisos(pendientes.toTypedArray())
+            responder("Acepta los permisos y vuelve a activar Oye Oráculo.")
+            return
+        }
+        val encender = {
+            prefs.edit().putBoolean("oye_oraculo", true).apply()
+            OyeOraculo.iniciar(this)
+            mostrarPagina(Pagina.AJUSTES)
+            responder("Listo. Di Oye Oráculo cuando quieras, con la pantalla encendida.")
+            if (!Settings.canDrawOverlays(this)) {
+                mostrarNota("Para que me abra sola, activa también \"Mostrar sobre otras apps\" en Ajustes.")
+            }
+        }
+        if (OyeOraculo.modeloListo(this)) { encender(); return }
+        dialogo("Descargar oído de Oráculo")
+            .setMessage("Para escuchar \"Oye Oráculo\" sin internet, necesito descargar una vez un paquete de voz en español de unos 40 MB. Mejor hazlo con Wi-Fi.")
+            .setPositiveButton("Descargar") { _, _ ->
+                respuesta.text = "Descargando… 0%"
+                mostrarPagina(Pagina.INICIO)
+                Thread {
+                    val ok = OyeOraculo.descargarModelo(this) { p -> runOnUiThread { respuesta.text = "Descargando… $p%" } }
+                    runOnUiThread { if (ok) encender() else responder("No pude descargar el paquete de voz. Revisa tu internet e intenta de nuevo.") }
+                }.start()
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun agregarBotonPanel() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val sbm = getSystemService(StatusBarManager::class.java)
+            sbm.requestAddTileService(
+                ComponentName(this, OraculoTile::class.java), "Oráculo",
+                Icon.createWithResource(this, R.drawable.ic_notificacion), mainExecutor
+            ) { }
+        } else {
+            responder("Baja el panel de arriba, toca el lápiz de editar y arrastra el botón Oráculo a tus botones.")
+        }
+    }
+
+    fun acento(): Int = if (prefs.getString("acento", "dorado") == "plata") Color.parseColor("#C9CDD3") else dorado
+
+    private fun aplicarAcento() {
+        val c = acento()
+        estado.setTextColor(c)
+        titulo.setTextColor(if (prefs.getString("acento", "dorado") == "plata") Color.parseColor("#EEF1F4") else Color.parseColor("#F0D58C"))
+        findViewById<ImageButton>(R.id.botonMic).backgroundTintList = ColorStateList.valueOf(c)
+        val e = findViewById<ImageView>(R.id.emblema)
+        if (prefs.getString("acento", "dorado") == "plata") {
+            val m = ColorMatrix().apply { setSaturation(0f) }
+            m.postConcat(ColorMatrix(floatArrayOf(1.25f, 0f, 0f, 0f, 10f, 0f, 1.28f, 0f, 0f, 14f, 0f, 0f, 1.35f, 0f, 22f, 0f, 0f, 0f, 1f, 0f)))
+            e.colorFilter = ColorMatrixColorFilter(m)
+        } else e.clearColorFilter()
+        armarBarra()
+    }
+
+    private fun armarAjustes() {
+        titulo.text = "Ajustes"
         val sis = Sistema(this)
         fun est(ok: Boolean) = if (ok) "Activado" else "Activar"
         fun perm(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+        val cerebro = motor.cerebro
 
+        seccion("Inteligencia")
+        tarjeta("Clave de Gemini", if (cerebro.tieneClave()) "Conectada · toca para cambiarla" else "Pégala aquí para que pueda responder cualquier pregunta",
+            if (cerebro.tieneClave()) "Activado" else "Agregar") {
+            pedirTexto("Pega tu clave de Gemini", cerebro.clave) { v ->
+                prefs.edit().putString("gemini_clave", v).apply()
+                if (v.isNotEmpty()) {
+                    responder("Probando la conexión…")
+                    Thread { responder(cerebro.probarClave()) }.start()
+                }
+            }
+        }
+        tarjeta("Conseguir una clave gratis", "Abre Google AI Studio, entra con tu cuenta de Google y toca Create API key", "Abrir") {
+            abrir(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+        }
+        val personalidades = listOf("misteriosa" to "Misteriosa", "amistosa" to "Amistosa", "formal" to "Formal", "divertida" to "Divertida")
+        val pActual = prefs.getString("personalidad", "misteriosa")
+        tarjeta("Personalidad", "Cómo me expreso cuando converso contigo", personalidades.firstOrNull { it.first == pActual }?.second ?: "Misteriosa") {
+            dialogo("Personalidad").setItems(personalidades.map { it.second }.toTypedArray()) { _, i ->
+                prefs.edit().putString("personalidad", personalidades[i].first).apply()
+                motor.cerebro.olvidar()
+                mostrarPagina(Pagina.AJUSTES)
+            }.show()
+        }
+
+        seccion("Voz")
+        tarjeta("Estilo de voz", "Oscura, serena, natural o ágil", "Elegir") { elegirEstilo() }
+        tarjeta("Ajustar tono, velocidad y eco", "Tono ${voz.tono} · velocidad ${voz.velocidad} · eco ${voz.nivelEco}", "Ajustar") { ajustarVoz() }
+        tarjeta("Elegir voz", "Todas las voces en español de tu celular", "Elegir") { elegirVoz() }
+
+        seccion("Formas de llamarme")
+        val auto = prefs.getBoolean("auto_escuchar", false)
+        tarjeta("Escuchar al abrir", "Con \"Ok Google, abre Oráculo\" ya puedes hablarme", if (auto) "Activado" else "Apagado") {
+            prefs.edit().putBoolean("auto_escuchar", !auto).apply(); mostrarPagina(Pagina.AJUSTES)
+        }
+        val oye = prefs.getBoolean("oye_oraculo", false)
+        tarjeta("Oye Oráculo", "Te escucho en cualquier app con la pantalla encendida. Gasta más batería.", if (oye) "Activado" else "Apagado") { alternarOye() }
+        tarjeta("Mostrar sobre otras apps", "Para que \"Oye Oráculo\" me abra sola", est(Settings.canDrawOverlays(this))) {
+            abrir(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        tarjeta("Botón en el panel", "Un botón Oráculo junto al Wi-Fi y la linterna", "Agregar") { agregarBotonPanel() }
+        tarjeta("Usar como asistente", "Abrir Oráculo al mantener presionado Inicio (no todos los celulares lo permiten)", "Configurar") {
+            if (!abrir(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))) abrir(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }
+
+        seccion("Personalizar")
+        val nombre = prefs.getString("nombre_usuario", "").orEmpty()
+        tarjeta("Tu nombre", if (nombre.isBlank()) "Para saludarte y conversar contigo" else nombre, "Cambiar") {
+            pedirTexto("¿Cómo te llamas?", nombre) { prefs.edit().putString("nombre_usuario", it).apply(); findViewById<TextView>(R.id.saludo).text = saludo() }
+        }
+        val plata = prefs.getString("acento", "dorado") == "plata"
+        tarjeta("Color", "Dorado sobre negro o plata sobre negro", if (plata) "Plata" else "Dorado") {
+            prefs.edit().putString("acento", if (plata) "dorado" else "plata").apply()
+            aplicarAcento(); mostrarPagina(Pagina.AJUSTES)
+        }
+        tarjeta("Código de país", "Para números de WhatsApp sin código (Perú 51, Colombia 57)", "+" + (prefs.getString("pais", "51") ?: "51")) {
+            pedirTexto("Código de país", prefs.getString("pais", "51") ?: "51", numerico = true) { v ->
+                val d = v.filter { it.isDigit() }
+                if (d.isNotEmpty()) prefs.edit().putString("pais", d).apply()
+            }
+        }
+        val autoenvio = prefs.getBoolean("autoenvio", false)
+        tarjeta("Enviar WhatsApp solo", "Con Accesibilidad, toco Enviar por ti", if (autoenvio) "Activado" else "Apagado") {
+            prefs.edit().putBoolean("autoenvio", !autoenvio).apply(); mostrarPagina(Pagina.AJUSTES)
+        }
+
+        seccion("Dispositivos")
+        tarjeta("Bluetooth", "Para saber qué audífonos y parlantes tienes", est(perm(Manifest.permission.BLUETOOTH_CONNECT))) {
+            pedirPermisos(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+        }
+        tarjeta("¿Qué está conectado?", "Audífonos, parlantes y aparatos guardados", "Ver") { procesar("qué dispositivos están conectados") }
+        tarjeta("Cambiar salida de audio", "Celular, audífonos, parlante o TV", "Abrir") { procesar("cambia la salida de audio") }
+        tarjeta("Transmitir pantalla", "Ver tu celular en el TV", "Abrir") { procesar("transmite la pantalla") }
+
+        seccion("Permisos")
         tarjeta("Micrófono", "Para escucharte", est(perm(Manifest.permission.RECORD_AUDIO))) {
             pedirPermisos(arrayOf(Manifest.permission.RECORD_AUDIO))
         }
@@ -462,46 +736,12 @@ class MainActivity : Activity() {
         tarjeta("No molestar", "Modo silencio y no molestar", est(sis.tieneNoMolestar())) { sis.pedirNoMolestar() }
         tarjeta("Archivos y fotos", "Ordenar fotos, descargas y cambiar el fondo", est(tieneArchivos())) { pedirAccesoArchivos() }
         tarjeta("Accesibilidad", "Tocar botones por ti, capturas y bloquear pantalla", est(accesibilidadActiva())) { pedirAccesibilidad() }
-
-        val auto = prefs.getBoolean("autoenvio", false)
-        tarjeta("Enviar WhatsApp solo", "Con Accesibilidad, Oráculo toca Enviar por ti", if (auto) "Activado" else "Apagado") {
-            prefs.edit().putBoolean("autoenvio", !auto).apply()
-            mostrarPagina(Pagina.PERMISOS)
-        }
-        tarjeta("Voz con eco", "Voz grave con eco de sala grande", if (voz.conEco) "Activado" else "Apagado") {
-            voz.conEco = !voz.conEco
-            mostrarPagina(Pagina.PERMISOS)
-            voz.hablar("Así suena mi voz.")
-        }
-        tarjeta("Cambiar voz", "Prueba otra voz en español del celular", "Probar") {
-            val nombre = voz.siguienteVoz()
-            voz.hablar("Esta es mi nueva voz.")
-            respuesta.text = nombre
-        }
-        tarjeta("Código de país", "Para números de WhatsApp sin código (Perú = 51)", "+" + (prefs.getString("pais", "51") ?: "51")) {
-            val campo = EditText(this).apply {
-                inputType = InputType.TYPE_CLASS_NUMBER
-                setText(prefs.getString("pais", "51"))
-            }
-            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Código de país")
-                .setView(campo)
-                .setPositiveButton("Guardar") { _, _ ->
-                    val v = campo.text.toString().filter { it.isDigit() }
-                    if (v.isNotEmpty()) prefs.edit().putString("pais", v).apply()
-                    mostrarPagina(Pagina.PERMISOS)
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
-        }
-        tarjeta("Usar como asistente", "Abrir Oráculo al mantener presionado Inicio", "Configurar") {
-            if (!abrir(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))) abrir(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
-        }
     }
 
     companion object {
         private const val PEDIDO_PERMISOS = 1
         private const val PEDIDO_FONDO = 2
         private const val PEDIDO_VOZ = 3
+        const val EXTRA_ESCUCHAR = "escuchar"
     }
 }

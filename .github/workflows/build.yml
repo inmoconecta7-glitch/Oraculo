@@ -23,7 +23,14 @@ jobs:
           gradle-version: "8.10.2"
 
       - name: Compilar APK
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log
+
+      - name: Mostrar errores
+        if: failure()
+        run: |
+          grep -E "^e: |error:|What went wrong|Could not|> " build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
 
       - name: Subir APK
         uses: actions/upload-artifact@v4
