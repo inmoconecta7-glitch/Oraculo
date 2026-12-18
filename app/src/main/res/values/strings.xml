@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Oráculo</string>
+    <string name="accesibilidad_desc">Permite que Oráculo toque botones por ti (por ejemplo, Enviar en WhatsApp), vuelva atrás, vaya al inicio, abra notificaciones, tome capturas y bloquee la pantalla cuando se lo pidas. Oráculo no guarda ni envía lo que ve en la pantalla.</string>
+</resources>

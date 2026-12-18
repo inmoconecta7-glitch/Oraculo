@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="negro">#070605</color>
+    <color name="tarjeta">#110F0C</color>
+    <color name="borde">#2A2418</color>
+    <color name="dorado">#D4A84B</color>
+    <color name="dorado_claro">#F0D58C</color>
+    <color name="dorado_oscuro">#8A6420</color>
+    <color name="texto">#F3EEE4</color>
+    <color name="texto_suave">#A89F8E</color>
+</resources>
