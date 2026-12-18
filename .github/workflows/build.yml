@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,3 +30,13 @@ jobs:
         with:
           name: Oraculo-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publicar descarga directa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Oraculo.apk
+          gh release create "v${{ github.run_number }}" Oraculo.apk \
+            --repo "${{ github.repository }}" \
+            --title "Oráculo versión ${{ github.run_number }}" \
+            --notes "Abre este enlace desde tu celular Android y toca Oraculo.apk para descargar e instalar."
